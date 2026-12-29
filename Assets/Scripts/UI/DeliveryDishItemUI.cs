@@ -1,44 +1,52 @@
 using System;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// Controla la visualización de un elemento de platillo en la lista del panel de entrega.
+/// Elemento visual de un platillo armado en la bandeja del DeliveryPanel.
+/// Soporta doble interacción intuitiva:
+/// - Arrastrar hacia una tarjeta de cliente para entregarlo.
+/// - Mantener presionado (~0.5s) para transformarse sin perder el platillo (con cooldown).
 /// </summary>
-public class DeliveryDishItemUI : MonoBehaviour
+public class DeliveryDishItemUI : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IPointerExitHandler, IPointerEnterHandler
 {
     [Header("Referencias UI")]
     [SerializeField] private Image iconImage;
-    [SerializeField] private TextMeshProUGUI nameText;
-    [SerializeField] private TextMeshProUGUI tagsText;
     [SerializeField] private Image selectionBorder;
-    [SerializeField] private Button selectButton;
+    [SerializeField] private Image holdProgressFill;
+    [SerializeField] private Image cooldownOverlay;
+    [SerializeField] private TextMeshProUGUI cooldownText;
 
-    private DishData dishData;
-    private Action<DeliveryDishItemUI> onSelectedCallback;
+    [Header("Hold to Transform")]
+    [SerializeField] private float holdDuration = 0.5f;
+
+    private DishFormDataSO dishForm;
+    private PlayerFormController playerForm;
     private DraggableDishUI draggableComp;
+    private Action<DishFormDataSO> onTransformTriggered;
 
-    public DishData DishData => dishData;
+    private bool isHolding;
+    private bool triggeredDuringHold;
+    private float holdTimer;
+
+    public DishData DishData => dishForm != null ? dishForm.Dish : null;
+    public DishFormDataSO DishForm => dishForm;
 
     private void Awake()
     {
         draggableComp = GetComponent<DraggableDishUI>();
         if (draggableComp == null) draggableComp = gameObject.AddComponent<DraggableDishUI>();
-
-        if (selectButton == null) selectButton = GetComponent<Button>();
-        if (selectButton != null)
-        {
-            selectButton.onClick.AddListener(OnClicked);
-        }
     }
 
-    public void Setup(DishData data, Canvas parentCanvas, Action<DeliveryDishItemUI> onSelected)
+    public void Setup(DishFormDataSO form, PlayerFormController player, Canvas parentCanvas, Action<DishFormDataSO> onTransform)
     {
-        dishData = data;
-        onSelectedCallback = onSelected;
+        dishForm = form;
+        playerForm = player;
+        onTransformTriggered = onTransform;
 
-        if (data == null)
+        if (form == null || form.Dish == null)
         {
             gameObject.SetActive(false);
             return;
@@ -48,45 +56,72 @@ public class DeliveryDishItemUI : MonoBehaviour
 
         if (iconImage != null)
         {
-            if (data.icon != null)
-            {
-                iconImage.sprite = data.icon;
-                iconImage.gameObject.SetActive(true);
-            }
-            else
-            {
-                iconImage.gameObject.SetActive(false);
-            }
-        }
-
-        if (nameText != null)
-        {
-            nameText.text = data.displayName;
-        }
-
-        if (tagsText != null)
-        {
-            if (data.tags != null && data.tags.Count > 0)
-            {
-                tagsText.text = "Tags: " + string.Join(", ", data.tags);
-            }
-            else
-            {
-                tagsText.text = "Sin tags";
-            }
+            iconImage.sprite = form.Dish.icon;
+            iconImage.preserveAspect = true;
+            iconImage.gameObject.SetActive(form.Dish.icon != null);
         }
 
         if (draggableComp != null)
         {
-            draggableComp.Setup(data, parentCanvas);
+            draggableComp.Setup(form.Dish, parentCanvas);
         }
 
         SetSelected(false);
+        ResetHold();
+        UpdateCooldownVisual();
     }
 
-    private void OnClicked()
+    private void Update()
     {
-        onSelectedCallback?.Invoke(this);
+        UpdateCooldownVisual();
+
+        if (!isHolding || triggeredDuringHold) return;
+        if (playerForm == null || !playerForm.CanTransformToCraftedDish(dishForm))
+        {
+            ResetHold();
+            return;
+        }
+
+        holdTimer += Time.unscaledDeltaTime;
+        if (holdProgressFill != null)
+        {
+            holdProgressFill.fillAmount = Mathf.Clamp01(holdTimer / Mathf.Max(0.05f, holdDuration));
+            holdProgressFill.gameObject.SetActive(true);
+        }
+
+        if (holdTimer >= holdDuration)
+        {
+            triggeredDuringHold = true;
+            isHolding = false;
+            if (holdProgressFill != null) holdProgressFill.gameObject.SetActive(false);
+            onTransformTriggered?.Invoke(dishForm);
+        }
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (eventData.button != PointerEventData.InputButton.Left) return;
+        if (playerForm == null || !playerForm.CanTransformToCraftedDish(dishForm)) return;
+
+        isHolding = true;
+        triggeredDuringHold = false;
+        holdTimer = 0f;
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        ResetHold();
+    }
+
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        SetSelected(false);
+        ResetHold();
+    }
+
+    public void OnPointerEnter(PointerEventData eventData)
+    {
+        SetSelected(true);
     }
 
     public void SetSelected(bool isSelected)
@@ -94,6 +129,48 @@ public class DeliveryDishItemUI : MonoBehaviour
         if (selectionBorder != null)
         {
             selectionBorder.gameObject.SetActive(isSelected);
+        }
+    }
+
+    private void ResetHold()
+    {
+        isHolding = false;
+        holdTimer = 0f;
+        if (holdProgressFill != null)
+        {
+            holdProgressFill.fillAmount = 0f;
+            holdProgressFill.gameObject.SetActive(false);
+        }
+    }
+
+    private void UpdateCooldownVisual()
+    {
+        if (playerForm == null || dishForm == null)
+        {
+            if (cooldownOverlay != null) cooldownOverlay.gameObject.SetActive(false);
+            if (cooldownText != null) cooldownText.gameObject.SetActive(false);
+            return;
+        }
+
+        float cd = playerForm.GetDishTransformCooldown(dishForm);
+        bool onCooldown = cd > 0.05f;
+
+        if (cooldownOverlay != null)
+        {
+            cooldownOverlay.gameObject.SetActive(onCooldown);
+            if (onCooldown)
+            {
+                cooldownOverlay.fillAmount = playerForm.GetDishTransformCooldownNormalized(dishForm);
+            }
+        }
+
+        if (cooldownText != null)
+        {
+            cooldownText.gameObject.SetActive(onCooldown);
+            if (onCooldown)
+            {
+                cooldownText.text = $"{Mathf.CeilToInt(cd)}s";
+            }
         }
     }
 }

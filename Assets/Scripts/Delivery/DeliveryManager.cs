@@ -39,19 +39,19 @@ public class DeliveryManager : MonoBehaviour
             return default;
         }
 
-        if (!playerForm.IsDishFormActive || !playerForm.IsCurrentDish(dish))
+        if (!playerForm.CanDeliverDish(dish))
         {
-            if (showDebugLogs) Debug.LogWarning("[DeliveryManager] No se pudo procesar la entrega: el jugador no tiene activo ese platillo.");
+            if (showDebugLogs) Debug.LogWarning("[DeliveryManager] No se pudo procesar la entrega: el jugador no tiene ese platillo.");
             return default;
         }
 
         // 1. Calcular el score de satisfacción
         int score = CalculateSatisfactionScore(dish, customer.Data);
 
-        // 2. Retirar el platillo del inventario del jugador
-        if (!playerForm.ConsumeCurrentDishForDelivery(out DishData deliveredDish))
+        // 2. Retirar el platillo del jugador (de craftedDishes o forma activa)
+        if (!playerForm.ConsumeDishForDelivery(dish, out DishData deliveredDish))
         {
-            if (showDebugLogs) Debug.LogWarning("[DeliveryManager] No se pudo consumir el platillo activo del jugador.");
+            if (showDebugLogs) Debug.LogWarning("[DeliveryManager] No se pudo consumir el platillo del jugador.");
             return default;
         }
 

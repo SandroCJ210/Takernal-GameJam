@@ -4,40 +4,45 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// Controla la interfaz principal de Entrega de Platillos.
-/// Se abre/cierra al presionar TAB. Muestra inventario de platillos y clientes activos.
-/// Soporta selección por clic y entregas por Drag & Drop.
+/// Controla el DeliveryPanel minimalista (TAB / ESC):
+/// - Barra superior: ingredientes recolectados arrastrables hacia la zona de mezcla.
+/// - Bandeja izquierda: zona de mezcla (con preview + Craftear) y lista de platillos armados
+///   (arrastrar para entregar / mantener presionado para transformarse con cooldown).
+/// - Zona derecha: 3 slots de tarjetas verticales de clientes (reutilizando Ticket.png).
 /// </summary>
 public class DeliveryPanelUI : MonoBehaviour
 {
     public static DeliveryPanelUI Instance { get; private set; }
 
-    [Header("Contenedores")]
+    [Header("Raíz del Panel")]
     [SerializeField] private GameObject panelRoot;
+
+    [Header("Barra Superior de Ingredientes")]
+    [SerializeField] private Transform ingredientsContainer;
+    [SerializeField] private TMP_FontAsset labelFont;
+
+    [Header("Bandeja Izquierda (Mezcla + Platillos)")]
+    [SerializeField] private MixingZoneUI mixingZone;
     [SerializeField] private Transform dishesContainer;
-    [SerializeField] private Transform customersContainer;
-
-    [Header("Prefabs de Elementos UI")]
     [SerializeField] private DeliveryDishItemUI dishItemPrefab;
-    [SerializeField] private DeliveryCustomerItemUI customerItemPrefab;
 
-    [Header("UI de Confirmación y Preview")]
-    [SerializeField] private TextMeshProUGUI previewText;
-    [SerializeField] private TextMeshProUGUI feedbackText;
-    [SerializeField] private Button deliverButton;
-    [SerializeField] private Button closeButton;
+    [Header("Zona Derecha (Clientes)")]
+    [SerializeField] private Transform customersContainer;
+    [SerializeField] private DeliveryCustomerItemUI customerItemPrefab;
+    [SerializeField] private int maxCustomerSlots = 3;
+
+    [Header("Sprites Placeholders / Reutilizados")]
+    [SerializeField] private Sprite emptySlotOutlineSprite;
 
     [Header("Referencias")]
     [SerializeField] private PlayerFormController player;
 
     private Canvas parentCanvas;
-    private List<DeliveryDishItemUI> spawnedDishItems = new List<DeliveryDishItemUI>();
-    private List<DeliveryCustomerItemUI> spawnedCustomerItems = new List<DeliveryCustomerItemUI>();
+    private readonly List<GameObject> spawnedIngredientItems = new List<GameObject>();
+    private readonly List<DeliveryDishItemUI> spawnedDishItems = new List<DeliveryDishItemUI>();
+    private readonly List<GameObject> spawnedCustomerSlots = new List<GameObject>();
 
-    private DeliveryDishItemUI selectedDishItem;
-    private DeliveryCustomerItemUI selectedCustomerItem;
-
-    public bool IsOpen => panelRoot != null && panelRoot.activeSelf;
+    public bool IsOpen => panelRoot != null ? panelRoot.activeSelf : gameObject.activeSelf;
 
     private void Awake()
     {
@@ -50,16 +55,6 @@ public class DeliveryPanelUI : MonoBehaviour
 
         parentCanvas = GetComponentInParent<Canvas>();
 
-        if (deliverButton != null)
-        {
-            deliverButton.onClick.AddListener(OnDeliverButtonClicked);
-        }
-
-        if (closeButton != null)
-        {
-            closeButton.onClick.AddListener(ClosePanel);
-        }
-
         if (panelRoot != null)
         {
             panelRoot.SetActive(false);
@@ -68,226 +63,60 @@ public class DeliveryPanelUI : MonoBehaviour
 
     private void Start()
     {
-        if (player == null)
-        {
-            player = FindFirstObjectByType<PlayerFormController>();
-        }
+        ResolvePlayer();
     }
 
-    /// <summary>
-    /// Alterna el estado de apertura/cierre del panel.
-    /// </summary>
     public void TogglePanel()
     {
-        if (IsOpen)
-        {
-            ClosePanel();
-        }
-        else
-        {
-            OpenPanel();
-        }
+        if (IsOpen) ClosePanel();
+        else OpenPanel();
     }
 
-    /// <summary>
-    /// Abre el panel de entrega, lo posiciona al frente del Canvas, pausa el juego y puebla la lista.
-    /// </summary>
     public void OpenPanel()
     {
-        // Posicionar al final de la jerarquía del Canvas para que se dibuje por encima de todo
         transform.SetAsLastSibling();
 
-        if (panelRoot != null)
-        {
-            panelRoot.SetActive(true);
-        }
-        else
-        {
-            gameObject.SetActive(true);
-        }
+        if (panelRoot != null) panelRoot.SetActive(true);
+        else gameObject.SetActive(true);
 
         Time.timeScale = 0f;
-        ClearSelection();
+
+        ResolvePlayer();
+        if (mixingZone != null)
+        {
+            mixingZone.Setup(player, RefreshLists);
+        }
+
         RefreshLists();
-
-        if (feedbackText != null) feedbackText.text = "";
-
         GameEvents.OnDeliveryPanelOpened?.Invoke();
     }
 
-    /// <summary>
-    /// Cierra el panel de entrega y reanuda el tiempo del juego.
-    /// </summary>
     public void ClosePanel()
     {
-        if (panelRoot != null)
+        if (panelRoot != null) panelRoot.SetActive(false);
+        else gameObject.SetActive(false);
+
+        if (mixingZone != null)
         {
-            panelRoot.SetActive(false);
-        }
-        else
-        {
-            gameObject.SetActive(false);
+            mixingZone.ClearMix();
         }
 
         Time.timeScale = 1f;
-        ClearSelection();
-
         GameEvents.OnDeliveryPanelClosed?.Invoke();
     }
 
-    /// <summary>
-    /// Refresca ambas listas (platillos y clientes).
-    /// </summary>
     public void RefreshLists()
     {
+        ResolvePlayer();
+        PopulateIngredients();
         PopulateDishes();
         PopulateCustomers();
-        UpdatePreview();
     }
 
-    private List<DishData> GetPlayerDishes()
-    {
-        // La entrega final usa la forma activa del jugador real, no el DummyPlayer de pruebas.
-        if (player == null) player = FindFirstObjectByType<PlayerFormController>();
-        if (player == null)
-        {
-            GameObject playerObj = GameObject.FindWithTag("Player");
-            if (playerObj != null) player = playerObj.GetComponent<PlayerFormController>();
-        }
-
-        List<DishData> activeDish = new List<DishData>();
-        if (player != null && player.IsDishFormActive && player.CurrentDish != null)
-            activeDish.Add(player.CurrentDish);
-
-        return activeDish;
-    }
-
-    private void PopulateDishes()
-    {
-        // Limpiar items anteriores
-        foreach (var item in spawnedDishItems)
-        {
-            if (item != null) Destroy(item.gameObject);
-        }
-        spawnedDishItems.Clear();
-
-        if (dishesContainer == null) return;
-
-        List<DishData> dishesToDisplay = GetPlayerDishes();
-        foreach (var dish in dishesToDisplay)
-        {
-            if (dish == null) continue;
-
-            DeliveryDishItemUI itemUI = Instantiate(dishItemPrefab, dishesContainer);
-            itemUI.Setup(dish, parentCanvas, OnDishItemSelected);
-            spawnedDishItems.Add(itemUI);
-        }
-    }
-
-    private void PopulateCustomers()
-    {
-        // Limpiar items anteriores
-        foreach (var item in spawnedCustomerItems)
-        {
-            if (item != null) Destroy(item.gameObject);
-        }
-        spawnedCustomerItems.Clear();
-
-        if (customersContainer == null || CustomerManager.Instance == null) return;
-
-        CustomerInstance[] activeSlots = CustomerManager.Instance.ActiveSlots;
-        if (activeSlots == null) return;
-
-        for (int i = 0; i < activeSlots.Length; i++)
-        {
-            CustomerInstance customer = activeSlots[i];
-            if (customer == null) continue;
-
-            DeliveryCustomerItemUI itemUI = Instantiate(customerItemPrefab, customersContainer);
-            itemUI.Setup(customer, this, OnCustomerItemSelected);
-            spawnedCustomerItems.Add(itemUI);
-        }
-    }
-
-    private void OnDishItemSelected(DeliveryDishItemUI item)
-    {
-        if (selectedDishItem != null) selectedDishItem.SetSelected(false);
-        selectedDishItem = item;
-
-        if (selectedDishItem != null) selectedDishItem.SetSelected(true);
-
-        UpdatePreview();
-    }
-
-    private void OnCustomerItemSelected(DeliveryCustomerItemUI item)
-    {
-        if (selectedCustomerItem != null) selectedCustomerItem.SetSelected(false);
-        selectedCustomerItem = item;
-
-        if (selectedCustomerItem != null) selectedCustomerItem.SetSelected(true);
-
-        UpdatePreview();
-    }
-
-    private void ClearSelection()
-    {
-        if (selectedDishItem != null) selectedDishItem.SetSelected(false);
-        if (selectedCustomerItem != null) selectedCustomerItem.SetSelected(false);
-
-        selectedDishItem = null;
-        selectedCustomerItem = null;
-
-        UpdatePreview();
-    }
-
-    private void UpdatePreview()
-    {
-        if (deliverButton != null)
-        {
-            deliverButton.interactable = (selectedDishItem != null && selectedCustomerItem != null);
-        }
-
-        if (previewText == null) return;
-
-        if (selectedDishItem == null || selectedCustomerItem == null)
-        {
-            previewText.text = "Selecciona un platillo y un cliente (o arrastra el platillo hacia el cliente).";
-            return;
-        }
-
-        DishData dish = selectedDishItem.DishData;
-        CustomerInstance customer = selectedCustomerItem.CustomerInstance;
-
-        if (dish == null || customer == null || customer.Data == null)
-        {
-            previewText.text = "";
-            return;
-        }
-
-        int score = DeliveryManager.Instance != null ? DeliveryManager.Instance.CalculateSatisfactionScore(dish, customer.Data) : 0;
-
-        string resultLabel;
-        if (score > 0) resultLabel = "<color=#77DD77>Éxito (+) ¡Le gustará!</color>";
-        else if (score == 0) resultLabel = "<color=#FDFD96>Neutral (0) Indiferente</color>";
-        else resultLabel = "<color=#FF6961>Desastre (-) ¡Lo odiará!</color>";
-
-        previewText.text = $"<b>Entregar:</b> {dish.displayName}  ➡  {customer.Data.customerName}\n<b>Pronóstico:</b> {resultLabel} (Score: {score})";
-    }
-
-    private void OnDeliverButtonClicked()
-    {
-        if (selectedDishItem == null || selectedCustomerItem == null) return;
-
-        DeliverDishToCustomer(selectedDishItem.DishData, selectedCustomerItem.CustomerInstance);
-    }
-
-    /// <summary>
-    /// Ejecuta la entrega del platillo al cliente especificado (llamado por el botón o por Drag & Drop).
-    /// </summary>
     public void DeliverDishToCustomer(DishData dish, CustomerInstance customer)
     {
         if (dish == null || customer == null) return;
-        if (player == null) player = FindFirstObjectByType<PlayerFormController>();
+        ResolvePlayer();
 
         if (DeliveryManager.Instance == null)
         {
@@ -295,36 +124,199 @@ public class DeliveryPanelUI : MonoBehaviour
             return;
         }
 
-        DeliveryResult result = DeliveryManager.Instance.TryDeliver(dish, customer, player);
+        DeliveryManager.Instance.TryDeliver(dish, customer, player);
+        RefreshLists();
+    }
 
-        if (!result.IsValid)
+    private void HandleTransformFromTray(DishFormDataSO dishForm)
+    {
+        ResolvePlayer();
+        if (player == null || dishForm == null) return;
+
+        if (player.TryTransformToCraftedDish(dishForm))
         {
-            if (feedbackText != null)
-                feedbackText.text = "<color=#FF6961>No hay un platillo activo para entregar.</color>";
-
-            ClearSelection();
             RefreshLists();
-            return;
         }
+    }
 
-        // Feedback al usuario
-        if (feedbackText != null)
+    private void PopulateIngredients()
+    {
+        for (int i = 0; i < spawnedIngredientItems.Count; i++)
         {
-            if (result.Score > 0)
+            if (spawnedIngredientItems[i] != null) Destroy(spawnedIngredientItems[i]);
+        }
+        spawnedIngredientItems.Clear();
+
+        if (ingredientsContainer == null || player == null || player.Inventory == null) return;
+
+        IReadOnlyList<IngredientData> raw = player.Inventory.Ingredients;
+        List<IngredientData> ordered = new List<IngredientData>();
+        Dictionary<string, int> counts = new Dictionary<string, int>();
+
+        for (int i = 0; i < raw.Count; i++)
+        {
+            IngredientData ing = raw[i];
+            if (ing == null) continue;
+            string key = !string.IsNullOrEmpty(ing.id) ? ing.id : ing.name;
+            if (!counts.ContainsKey(key))
             {
-                feedbackText.text = $"<color=#77DD77>¡Entrega Exitosa! {customer.Data.customerName} disfrutó {dish.displayName}. (+Stats)</color>";
-            }
-            else if (result.Score == 0)
-            {
-                feedbackText.text = $"<color=#FDFD96>Entrega Neutral. {customer.Data.customerName} recibió {dish.displayName}. (Sin cambios)</color>";
+                counts[key] = 1;
+                ordered.Add(ing);
             }
             else
             {
-                feedbackText.text = $"<color=#FF6961>¡Mala Entrega! A {customer.Data.customerName} no le gustó {dish.displayName}. (-Stats)</color>";
+                counts[key]++;
             }
         }
 
-        ClearSelection();
-        RefreshLists();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            IngredientData ing = ordered[i];
+            string key = !string.IsNullOrEmpty(ing.id) ? ing.id : ing.name;
+            int qty = counts[key];
+
+            GameObject itemObj = CreateIngredientDragItem(ing, qty);
+            spawnedIngredientItems.Add(itemObj);
+        }
+    }
+
+    private GameObject CreateIngredientDragItem(IngredientData data, int count)
+    {
+        GameObject root = new GameObject($"DragIng_{data.displayName}", typeof(RectTransform), typeof(Image), typeof(LayoutElement), typeof(DraggableIngredientUI));
+        root.transform.SetParent(ingredientsContainer, false);
+
+        RectTransform rect = root.GetComponent<RectTransform>();
+        rect.sizeDelta = new Vector2(36f, 36f);
+
+        LayoutElement le = root.GetComponent<LayoutElement>();
+        le.preferredWidth = 36f;
+        le.preferredHeight = 36f;
+
+        Image img = root.GetComponent<Image>();
+        img.sprite = data.icon;
+        img.preserveAspect = true;
+        if (data.icon == null) img.color = new Color(1f, 0.9f, 0.6f, 0.7f);
+
+        GameObject countObj = new GameObject("Count", typeof(RectTransform), typeof(TextMeshProUGUI));
+        countObj.transform.SetParent(root.transform, false);
+        RectTransform cRect = countObj.GetComponent<RectTransform>();
+        cRect.anchorMin = new Vector2(0.3f, 0f);
+        cRect.anchorMax = new Vector2(1.08f, 0.42f);
+        cRect.offsetMin = Vector2.zero;
+        cRect.offsetMax = Vector2.zero;
+
+        TextMeshProUGUI tmp = countObj.GetComponent<TextMeshProUGUI>();
+        if (labelFont != null) tmp.font = labelFont;
+        tmp.text = $"x{count}";
+        tmp.fontSize = 13f;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.alignment = TextAlignmentOptions.BottomRight;
+        tmp.color = Color.white;
+        tmp.outlineWidth = 0.28f;
+        tmp.outlineColor = Color.black;
+        tmp.raycastTarget = false;
+
+        DraggableIngredientUI drag = root.GetComponent<DraggableIngredientUI>();
+        drag.Setup(data, parentCanvas);
+
+        return root;
+    }
+
+    private void PopulateDishes()
+    {
+        for (int i = 0; i < spawnedDishItems.Count; i++)
+        {
+            if (spawnedDishItems[i] != null) Destroy(spawnedDishItems[i].gameObject);
+        }
+        spawnedDishItems.Clear();
+
+        if (dishesContainer == null || player == null) return;
+
+        IReadOnlyList<DishFormDataSO> crafted = player.CraftedDishes;
+        for (int i = 0; i < crafted.Count; i++)
+        {
+            DishFormDataSO form = crafted[i];
+            if (form == null || form.Dish == null) continue;
+
+            DeliveryDishItemUI itemUI = dishItemPrefab != null
+                ? Instantiate(dishItemPrefab, dishesContainer)
+                : CreateFallbackDishItem();
+
+            itemUI.Setup(form, player, parentCanvas, HandleTransformFromTray);
+            spawnedDishItems.Add(itemUI);
+        }
+    }
+
+    private DeliveryDishItemUI CreateFallbackDishItem()
+    {
+        GameObject obj = new GameObject("DishItem", typeof(RectTransform), typeof(Image), typeof(DeliveryDishItemUI));
+        obj.transform.SetParent(dishesContainer, false);
+        RectTransform rect = obj.GetComponent<RectTransform>();
+        rect.sizeDelta = new Vector2(68f, 68f);
+        return obj.GetComponent<DeliveryDishItemUI>();
+    }
+
+    private void PopulateCustomers()
+    {
+        for (int i = 0; i < spawnedCustomerSlots.Count; i++)
+        {
+            if (spawnedCustomerSlots[i] != null) Destroy(spawnedCustomerSlots[i]);
+        }
+        spawnedCustomerSlots.Clear();
+
+        if (customersContainer == null) return;
+
+        CustomerInstance[] activeSlots = CustomerManager.Instance != null ? CustomerManager.Instance.ActiveSlots : null;
+        int totalSlots = activeSlots != null ? Mathf.Max(maxCustomerSlots, activeSlots.Length) : maxCustomerSlots;
+
+        for (int i = 0; i < totalSlots; i++)
+        {
+            CustomerInstance customer = (activeSlots != null && i < activeSlots.Length) ? activeSlots[i] : null;
+            if (customer != null && customer.Data != null && customerItemPrefab != null)
+            {
+                DeliveryCustomerItemUI card = Instantiate(customerItemPrefab, customersContainer);
+                card.Setup(customer, this);
+                spawnedCustomerSlots.Add(card.gameObject);
+            }
+            else
+            {
+                GameObject empty = CreateEmptyCustomerSlotFrame();
+                spawnedCustomerSlots.Add(empty);
+            }
+        }
+    }
+
+    private GameObject CreateEmptyCustomerSlotFrame()
+    {
+        GameObject frame = new GameObject("EmptyCustomerSlot", typeof(RectTransform), typeof(Image), typeof(Outline), typeof(LayoutElement));
+        frame.transform.SetParent(customersContainer, false);
+
+        LayoutElement le = frame.GetComponent<LayoutElement>();
+        le.preferredWidth = 148f;
+        le.preferredHeight = 250f;
+
+        Image img = frame.GetComponent<Image>();
+        img.sprite = emptySlotOutlineSprite;
+        img.color = new Color(1f, 1f, 1f, 0.06f);
+        img.raycastTarget = false;
+
+        Outline outline = frame.GetComponent<Outline>();
+        outline.effectColor = new Color(1f, 1f, 1f, 0.55f);
+        outline.effectDistance = new Vector2(2f, -2f);
+
+        return frame;
+    }
+
+    private void ResolvePlayer()
+    {
+        if (player == null)
+        {
+            player = FindFirstObjectByType<PlayerFormController>();
+        }
+        if (player == null)
+        {
+            GameObject playerObj = GameObject.FindWithTag("Player");
+            if (playerObj != null) player = playerObj.GetComponent<PlayerFormController>();
+        }
     }
 }

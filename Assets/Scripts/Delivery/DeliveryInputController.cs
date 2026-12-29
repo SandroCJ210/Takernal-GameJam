@@ -11,14 +11,29 @@ public class DeliveryInputController : MonoBehaviour
 
     private void Update()
     {
-        if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame)
+        if (Keyboard.current == null) return;
+
+        if (Keyboard.current.tabKey.wasPressedThisFrame)
         {
             ToggleDeliveryPanel();
             Debug.Log("Se ha pulsado la tecla TAB. Se ha alternado la visibilidad del panel de entrega.");
         }
+        else if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            CloseDeliveryPanelIfOpen();
+        }
     }
 
-    public void ToggleDeliveryPanel()
+    public void CloseDeliveryPanelIfOpen()
+    {
+        ResolveDeliveryPanel();
+        if (deliveryPanel != null && deliveryPanel.IsOpen)
+        {
+            deliveryPanel.ClosePanel();
+        }
+    }
+
+    private void ResolveDeliveryPanel()
     {
         if (deliveryPanel == null)
         {
@@ -29,6 +44,11 @@ public class DeliveryInputController : MonoBehaviour
         {
             deliveryPanel = FindFirstObjectByType<DeliveryPanelUI>(FindObjectsInactive.Include);
         }
+    }
+
+    public void ToggleDeliveryPanel()
+    {
+        ResolveDeliveryPanel();
 
         if (deliveryPanel != null)
         {
