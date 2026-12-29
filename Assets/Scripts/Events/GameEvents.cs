@@ -3,6 +3,9 @@ using UnityEngine;
 
 public static class GameEvents
 {
+    // Ocurre cuando inicia una oleada (numero 1-indexed)
+    public static Action<int> OnWaveStarted;
+
     // Ocurre cuando el enemigo muere o la oleada es superada
     public static Action OnWaveCompleted;
     

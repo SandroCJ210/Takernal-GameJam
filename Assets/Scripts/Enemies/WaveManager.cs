@@ -74,6 +74,7 @@ public class WaveManager : MonoBehaviour
         Debug.Log($"[WaveManager] Iniciando Oleada {currentWaveNumber}");
         isWaveActive = true;
         activeEnemiesCount = 0;
+        GameEvents.OnWaveStarted?.Invoke(currentWaveNumber);
 
         int totalEnemies = CalculateEnemyCountForWave(currentWaveNumber);
         

@@ -11,6 +11,7 @@ public class CustomerCardUI : MonoBehaviour
 {
     [Header("Referencias de Información")]
     [SerializeField] private Image avatarImage;
+    [SerializeField] private Sprite[] emotionSprites;
     [SerializeField] private TextMeshProUGUI nameText;
     [SerializeField] private TextMeshProUGUI likesText;
     [SerializeField] private TextMeshProUGUI dislikesText;
@@ -70,7 +71,12 @@ public class CustomerCardUI : MonoBehaviour
         // 1. Avatar
         if (avatarImage != null)
         {
-            if (instance.Data.avatar != null)
+            if (emotionSprites != null && emotionSprites.Length > 0)
+            {
+                avatarImage.preserveAspect = true;
+                avatarImage.gameObject.SetActive(true);
+            }
+            else if (instance.Data.avatar != null)
             {
                 avatarImage.sprite = instance.Data.avatar;
                 avatarImage.gameObject.SetActive(true);
@@ -138,7 +144,22 @@ public class CustomerCardUI : MonoBehaviour
 
         if (patienceFillImage != null)
         {
+            if (patienceFillImage.type == Image.Type.Filled)
+            {
+                patienceFillImage.fillAmount = normalized;
+            }
             patienceFillImage.color = patienceGradient.Evaluate(normalized);
+        }
+
+        if (avatarImage != null && emotionSprites != null && emotionSprites.Length > 0)
+        {
+            int index = Mathf.Clamp(Mathf.FloorToInt((1f - normalized) * emotionSprites.Length), 0, emotionSprites.Length - 1);
+            Sprite emotion = emotionSprites[index];
+            if (emotion != null)
+            {
+                avatarImage.sprite = emotion;
+                avatarImage.gameObject.SetActive(true);
+            }
         }
     }
 
