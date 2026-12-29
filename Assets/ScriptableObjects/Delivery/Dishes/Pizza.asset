@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::DishData
   id: 1
   displayName: Pizza
-  icon: {fileID: -1981281045, guid: 15462ce871915114e8f6923f9ac8d597, type: 3}
+  icon: {fileID: -694764812553451807, guid: 353e0eac5d00c0842987b7d893f48280, type: 3}
   requiredIngredients:
   - {fileID: 11400000, guid: 5609388c6b904de44adef43b23aa0046, type: 2}
   - {fileID: 11400000, guid: 6ce7d48989a686d41b21522ff330a425, type: 2}
