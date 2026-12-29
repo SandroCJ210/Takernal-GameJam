@@ -1,24 +1,28 @@
-using System;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// Controla la visualización de un cliente en la lista del panel de entrega.
+/// Tarjeta vertical minimalista de un cliente dentro del DeliveryPanel.
+/// Reutiliza Ticket.png y BARRA.png; muestra avatar, barra de paciencia y
+/// resalta con color (verde/amarillo/rojo) al arrastrar un platillo encima.
 /// </summary>
-public class DeliveryCustomerItemUI : MonoBehaviour
+public class DeliveryCustomerItemUI : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
 {
     [Header("Referencias UI")]
+    [SerializeField] private Image ticketBackground;
     [SerializeField] private Image avatarImage;
+    [SerializeField] private Sprite[] emotionSprites;
+    [SerializeField] private Image patienceFillImage;
     [SerializeField] private TextMeshProUGUI nameText;
     [SerializeField] private TextMeshProUGUI likesText;
     [SerializeField] private TextMeshProUGUI dislikesText;
-    [SerializeField] private Slider patienceSlider;
-    [SerializeField] private Image selectionBorder;
-    [SerializeField] private Button selectButton;
+    [SerializeField] private Image hoverHighlight;
+    [SerializeField] private Gradient patienceGradient;
 
     private CustomerInstance customerInstance;
-    private Action<DeliveryCustomerItemUI> onSelectedCallback;
+    private DeliveryPanelUI deliveryPanel;
     private DropCustomerTargetUI dropTargetComp;
 
     public CustomerInstance CustomerInstance => customerInstance;
@@ -28,17 +32,29 @@ public class DeliveryCustomerItemUI : MonoBehaviour
         dropTargetComp = GetComponent<DropCustomerTargetUI>();
         if (dropTargetComp == null) dropTargetComp = gameObject.AddComponent<DropCustomerTargetUI>();
 
-        if (selectButton == null) selectButton = GetComponent<Button>();
-        if (selectButton != null)
+        if (patienceGradient == null || patienceGradient.colorKeys.Length == 0)
         {
-            selectButton.onClick.AddListener(OnClicked);
+            patienceGradient = new Gradient();
+            patienceGradient.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(new Color(0.9f, 0.2f, 0.2f), 0f),
+                    new GradientColorKey(new Color(0.95f, 0.8f, 0.1f), 0.5f),
+                    new GradientColorKey(new Color(0.22f, 0.85f, 0.34f), 1f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(1f, 0f),
+                    new GradientAlphaKey(1f, 1f)
+                }
+            );
         }
     }
 
-    public void Setup(CustomerInstance instance, DeliveryPanelUI deliveryPanel, Action<DeliveryCustomerItemUI> onSelected)
+    public void Setup(CustomerInstance instance, DeliveryPanelUI panel)
     {
         customerInstance = instance;
-        onSelectedCallback = onSelected;
+        deliveryPanel = panel;
 
         if (instance == null || instance.Data == null)
         {
@@ -50,14 +66,16 @@ public class DeliveryCustomerItemUI : MonoBehaviour
 
         if (avatarImage != null)
         {
-            if (instance.Data.avatar != null)
+            if (emotionSprites != null && emotionSprites.Length > 0)
             {
-                avatarImage.sprite = instance.Data.avatar;
+                avatarImage.preserveAspect = true;
                 avatarImage.gameObject.SetActive(true);
             }
             else
             {
-                avatarImage.gameObject.SetActive(false);
+                avatarImage.sprite = instance.Data.avatar;
+                avatarImage.preserveAspect = true;
+                avatarImage.gameObject.SetActive(instance.Data.avatar != null);
             }
         }
 
@@ -68,51 +86,78 @@ public class DeliveryCustomerItemUI : MonoBehaviour
 
         if (likesText != null)
         {
-            if (instance.Data.likedTags != null && instance.Data.likedTags.Count > 0)
-            {
-                likesText.text = "<color=#77DD77>Gusta: </color>" + string.Join(", ", instance.Data.likedTags);
-            }
-            else
-            {
-                likesText.text = "<color=#77DD77>Gusta: </color>-";
-            }
+            likesText.text = instance.Data.likedTags != null && instance.Data.likedTags.Count > 0
+                ? "<color=#4CAF50>+</color> " + string.Join(", ", instance.Data.likedTags)
+                : "";
         }
 
         if (dislikesText != null)
         {
-            if (instance.Data.dislikedTags != null && instance.Data.dislikedTags.Count > 0)
-            {
-                dislikesText.text = "<color=#FF6961>Odia: </color>" + string.Join(", ", instance.Data.dislikedTags);
-            }
-            else
-            {
-                dislikesText.text = "<color=#FF6961>Odia: </color>-";
-            }
+            dislikesText.text = instance.Data.dislikedTags != null && instance.Data.dislikedTags.Count > 0
+                ? "<color=#E53935>-</color> " + string.Join(", ", instance.Data.dislikedTags)
+                : "";
         }
 
-        if (patienceSlider != null)
-        {
-            patienceSlider.value = instance.NormalizedPatience;
-        }
+        UpdatePatience(instance.NormalizedPatience);
 
         if (dropTargetComp != null)
         {
-            dropTargetComp.Setup(instance, deliveryPanel);
+            dropTargetComp.Setup(instance, panel);
         }
 
-        SetSelected(false);
+        SetHoverHighlight(false, Color.clear);
     }
 
-    private void OnClicked()
+    public void UpdatePatience(float normalized)
     {
-        onSelectedCallback?.Invoke(this);
-    }
-
-    public void SetSelected(bool isSelected)
-    {
-        if (selectionBorder != null)
+        float clamped = Mathf.Clamp01(normalized);
+        if (patienceFillImage != null)
         {
-            selectionBorder.gameObject.SetActive(isSelected);
+            patienceFillImage.fillAmount = clamped;
+            patienceFillImage.color = patienceGradient.Evaluate(clamped);
+        }
+
+        if (avatarImage != null && emotionSprites != null && emotionSprites.Length > 0)
+        {
+            int index = Mathf.Clamp(Mathf.FloorToInt((1f - clamped) * emotionSprites.Length), 0, emotionSprites.Length - 1);
+            Sprite emotion = emotionSprites[index];
+            if (emotion != null)
+            {
+                avatarImage.sprite = emotion;
+                avatarImage.gameObject.SetActive(true);
+            }
+        }
+    }
+
+    public void OnPointerEnter(PointerEventData eventData)
+    {
+        if (eventData.pointerDrag == null || customerInstance == null || customerInstance.Data == null) return;
+
+        DraggableDishUI dragged = eventData.pointerDrag.GetComponent<DraggableDishUI>();
+        if (dragged == null || dragged.DishData == null) return;
+
+        int score = DeliveryManager.Instance != null
+            ? DeliveryManager.Instance.CalculateSatisfactionScore(dragged.DishData, customerInstance.Data)
+            : 0;
+
+        Color tint = score > 0
+            ? new Color(0.25f, 0.85f, 0.35f, 0.35f)
+            : (score == 0 ? new Color(0.98f, 0.86f, 0.25f, 0.35f) : new Color(0.92f, 0.25f, 0.25f, 0.35f));
+
+        SetHoverHighlight(true, tint);
+    }
+
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        SetHoverHighlight(false, Color.clear);
+    }
+
+    private void SetHoverHighlight(bool active, Color color)
+    {
+        if (hoverHighlight != null)
+        {
+            hoverHighlight.gameObject.SetActive(active);
+            hoverHighlight.color = color;
         }
     }
 }
